@@ -1,0 +1,70 @@
+#!/system/bin/sh
+# ══════════════════════════════════════════════════════
+#  NFCBinder STOP — Restore Normal NFC
+#  Author: Qazi Anwar (pr0misc)
+#  Target: Samsung Galaxy S10 (ARM64)
+# ══════════════════════════════════════════════════════
+
+echo ""
+echo "  ╔═══════════════════════════════════════════╗"
+echo "  ║  NFCBinder — Stopping NFC Arsenal         ║"
+echo "  ║  by pr0misc                               ║"
+echo "  ╚═══════════════════════════════════════════╝"
+echo ""
+
+if [ "$(id -u)" != "0" ]; then
+    echo "  [!] Root required. Run: su -c 'nfc-stop'"
+    exit 1
+fi
+
+# ── Detect chroot path ────────────────────────────────
+CHROOT=""
+if [ -d /data/local/nhsystem/kali-arm64 ]; then
+    CHROOT="/data/local/nhsystem/kali-arm64"
+elif [ -d /data/local/nhsystem/kalifs ]; then
+    CHROOT="/data/local/nhsystem/kalifs"
+fi
+
+# Step 1: Kill PN53x bridge inside chroot
+echo "  [1/5] Stopping PN53x bridge..."
+pkill -f pn53x_bridge 2>/dev/null
+sleep 1
+
+# Step 2: Unmount socket from chroot
+echo "  [2/5] Unmounting socket..."
+if [ -n "$CHROOT" ]; then
+    while umount "$CHROOT/data/local/tmp" 2>/dev/null; do true; done
+fi
+
+# Step 3: Stop NFCBinder daemon
+echo "  [3/5] Stopping NFCBinder daemon..."
+pkill -9 nfcbinder 2>/dev/null
+rm -f /data/local/tmp/nfcbinder.sock
+sleep 1
+
+# Step 4: Restart Samsung NFC HAL
+echo "  [4/5] Starting Samsung NFC HAL..."
+start vendor.sec_nfc_hal_service
+sleep 3
+
+# Step 5: Re-enable Android NFC
+echo "  [5/5] Re-enabling Android NFC Service..."
+svc nfc enable
+sleep 2
+
+# Check if NFC service is running
+NFC_STATE=$(dumpsys nfc | grep "mState=" | cut -d'=' -f2)
+if [ "$NFC_STATE" = "on" ] || [ "$NFC_STATE" = "3" ]; then
+    echo "        NFC service verified running."
+else
+    echo "        [!] NFC service might need a moment to fully initialize."
+fi
+
+echo ""
+echo "  ╔═══════════════════════════════════════════╗"
+echo "  ║  ✓ NORMAL NFC RESTORED                   ║"
+echo "  ║                                           ║"
+echo "  ║  Google Pay, Samsung Pay, and Android     ║"
+echo "  ║  NFC functions are now active again.      ║"
+echo "  ╚═══════════════════════════════════════════╝"
+echo ""

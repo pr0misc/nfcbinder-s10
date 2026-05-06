@@ -1,0 +1,125 @@
+#!/system/bin/sh
+# ══════════════════════════════════════════════════════
+#  NFCBinder START — Seize NFC for pentesting
+#  Author: Qazi Anwar (pr0misc)
+#  Target: Samsung Galaxy S10 (ARM64)
+# ══════════════════════════════════════════════════════
+
+echo ""
+echo "  ╔═══════════════════════════════════════════╗"
+echo "  ║  NFCBinder — Starting NFC Arsenal         ║"
+echo "  ║  by pr0misc                               ║"
+echo "  ╚═══════════════════════════════════════════╝"
+echo ""
+
+# Check root
+if [ "$(id -u)" != "0" ]; then
+    echo "  [!] Root required. Run: su -c 'nfc-start'"
+    exit 1
+fi
+
+# ── Detect chroot path ────────────────────────────────
+CHROOT=""
+if [ -d /data/local/nhsystem/kali-arm64 ]; then
+    CHROOT="/data/local/nhsystem/kali-arm64"
+elif [ -d /data/local/nhsystem/kalifs ]; then
+    CHROOT="/data/local/nhsystem/kalifs"
+fi
+
+if [ -z "$CHROOT" ]; then
+    echo "  [!] No Kali NetHunter chroot found."
+    echo "      Expected: /data/local/nhsystem/kali-arm64"
+    exit 1
+fi
+echo "  [*] Chroot: $CHROOT"
+
+# ── Locate nfcbinder binary ───────────────────────────
+NFCBINDER=""
+if [ -f /system/xbin/nfcbinder ]; then
+    NFCBINDER="/system/xbin/nfcbinder"
+elif [ -f /data/local/tmp/nfcbinder ]; then
+    NFCBINDER="/data/local/tmp/nfcbinder"
+fi
+
+if [ -z "$NFCBINDER" ]; then
+    echo "  [!] nfcbinder binary not found."
+    echo "      Expected: /system/xbin/nfcbinder"
+    exit 1
+fi
+
+# ── Verify bridge exists in chroot ────────────────────
+if [ ! -f "$CHROOT/usr/local/bin/pn53x_bridge" ]; then
+    echo "  [!] pn53x_bridge not found in chroot."
+    echo "      Run: cp pn53x_bridge.py $CHROOT/usr/local/bin/pn53x_bridge"
+    exit 1
+fi
+
+# Kill any existing instances
+pkill -9 nfcbinder 2>/dev/null
+pkill -f pn53x_bridge 2>/dev/null
+sleep 1
+
+# Step 1: Disable Android NFC
+echo "  [1/5] Disabling Android NFC..."
+svc nfc disable 2>/dev/null
+sleep 2
+
+# Step 2: Stop Samsung NFC HAL
+echo "  [2/5] Stopping Samsung NFC HAL..."
+stop vendor.sec_nfc_hal_service 2>/dev/null
+sleep 3
+
+# Step 3: Bind-mount socket path into chroot
+echo "  [3/5] Mounting socket into chroot..."
+while umount "$CHROOT/data/local/tmp" 2>/dev/null; do true; done
+rm -f /data/local/tmp/nfcbinder.sock
+mount --bind /data/local/tmp "$CHROOT/data/local/tmp" 2>/dev/null
+
+# Step 4: Start nfcbinder daemon
+echo "  [4/5] Starting NFCBinder daemon..."
+echo "        (firmware download takes ~15 seconds)"
+LD_LIBRARY_PATH=/vendor/lib64:/system/lib64 setsid "$NFCBINDER" > /data/local/tmp/nfcbinder.log 2>&1 &
+DAEMON_PID=$!
+
+# Wait for socket to appear (max 25s)
+WAIT=0
+while [ ! -S /data/local/tmp/nfcbinder.sock ] && [ $WAIT -lt 25 ]; do
+    sleep 1
+    WAIT=$((WAIT + 1))
+    printf "\r        Waiting for chip init... %ds" "$WAIT"
+done
+echo ""
+
+if [ ! -S /data/local/tmp/nfcbinder.sock ]; then
+    echo "  [!] Daemon failed to start. Check /data/local/tmp/nfcbinder.log"
+    exit 1
+fi
+echo "        Daemon ready (PID $DAEMON_PID)"
+
+# Step 5: Start PN53x bridge inside chroot
+echo "  [5/5] Starting PN53x bridge..."
+setsid chroot "$CHROOT" \
+    /usr/bin/python3 /usr/local/bin/pn53x_bridge \
+    < /dev/null > "$CHROOT/tmp/bridge.log" 2>&1 &
+sleep 3
+
+# Verify bridge is alive
+if pgrep -f pn53x_bridge > /dev/null 2>&1; then
+    echo "        Bridge ready"
+else
+    echo "  [!] Bridge failed. Check $CHROOT/tmp/bridge.log"
+    exit 1
+fi
+
+echo ""
+echo "  ╔═══════════════════════════════════════════╗"
+echo "  ║  ✓ NFCBinder ACTIVE                      ║"
+echo "  ║                                           ║"
+echo "  ║  Usage (in Kali chroot):                  ║"
+echo "  ║    nfc-list                               ║"
+echo "  ║    nfc-poll                               ║"
+echo "  ║    mfoc -O dump.mfd                       ║"
+echo "  ║                                           ║"
+echo "  ║  To stop: su -c 'nfc-stop'                ║"
+echo "  ╚═══════════════════════════════════════════╝"
+echo ""

@@ -1,0 +1,6 @@
+id=kali-nfcbinder
+name=Kali NetHunter Native NFC Bridge
+version=v1.2
+versionCode=12
+author=Qazi Anwar (pr0misc)
+description=Hardware-level native NFC bridge for Samsung S10. Routes NCI HAL directly to Kali NetHunter for mfoc, nfc-mfsetuid, raw ISO14443-3 APDU/Anti-collision, and EMV reading without external USB adapters.
