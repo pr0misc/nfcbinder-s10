@@ -3,6 +3,8 @@
 #  NFCBinder STOP — Restore Normal NFC
 #  Author: Qazi Anwar (pr0misc)
 #  Target: Samsung Galaxy S10 (ARM64)
+#  Updated: Kill order fixed — all tools killed AFTER
+#           NFC chip is fully released for normal use
 # ══════════════════════════════════════════════════════
 
 echo ""
@@ -25,39 +27,78 @@ elif [ -d /data/local/nhsystem/kalifs ]; then
     CHROOT="/data/local/nhsystem/kalifs"
 fi
 
-# Step 1: Kill PN53x bridge inside chroot
-echo "  [1/5] Stopping PN53x bridge..."
+# ═══════════════════════════════════════════════════════
+#  PHASE 1 — Release the NFC chip gracefully
+#  Stop only what is directly holding the chip/socket,
+#  so the HAL can reclaim it cleanly.
+# ═══════════════════════════════════════════════════════
+
+# Step 1: Stop PN53x bridge (holds chip via libnfc/PCSC)
+echo "  [1/6] Stopping PN53x bridge..."
 pkill -f pn53x_bridge 2>/dev/null
 sleep 1
 
-# Step 2: Unmount socket from chroot
-echo "  [2/5] Unmounting socket..."
+# Step 2: Stop NFCBinder daemon & remove socket
+echo "  [2/6] Stopping NFCBinder daemon..."
+pkill -9 nfcbinder 2>/dev/null
+rm -f /data/local/tmp/nfcbinder.sock
+rm -f /data/local/tmp/nfcbinder.pid
+sleep 1
+
+# Step 3: Unmount chroot socket bind-mount
+echo "  [3/6] Unmounting chroot socket..."
 if [ -n "$CHROOT" ]; then
     while umount "$CHROOT/data/local/tmp" 2>/dev/null; do true; done
 fi
 
-# Step 3: Stop NFCBinder daemon
-echo "  [3/5] Stopping NFCBinder daemon..."
-pkill -9 nfcbinder 2>/dev/null
-rm -f /data/local/tmp/nfcbinder.sock
+# Step 4: Restart Samsung NFC HAL (reclaims the chip)
+echo "  [4/6] Restarting Samsung NFC HAL..."
+stop vendor.sec_nfc_hal_service  2>/dev/null
 sleep 1
-
-# Step 4: Restart Samsung NFC HAL
-echo "  [4/5] Starting Samsung NFC HAL..."
 start vendor.sec_nfc_hal_service
 sleep 3
 
-# Step 5: Re-enable Android NFC
-echo "  [5/5] Re-enabling Android NFC Service..."
+# Step 5: Re-enable Android NFC service
+echo "  [5/6] Re-enabling Android NFC service..."
 svc nfc enable
 sleep 2
 
-# Check if NFC service is running
+# Verify NFC is back
 NFC_STATE=$(dumpsys nfc | grep "mState=" | cut -d'=' -f2)
 if [ "$NFC_STATE" = "on" ] || [ "$NFC_STATE" = "3" ]; then
-    echo "        NFC service verified running."
+    echo "        ✓ NFC service verified running."
 else
-    echo "        [!] NFC service might need a moment to fully initialize."
+    echo "        [!] NFC service may need a moment to fully initialize."
+fi
+
+# ═══════════════════════════════════════════════════════
+#  PHASE 2 — Kill ALL remaining pentest tools
+#  NFC chip is now fully released. Safe to kill everything.
+# ═══════════════════════════════════════════════════════
+
+echo "  [6/6] Killing all remaining NFC pentest tools..."
+
+pkill -9 -f pcsc_scan    2>/dev/null  # smartcard scanner (main CPU hog)
+pkill -9 -f pcscd        2>/dev/null  # PC/SC daemon
+pkill -9 -f nci_probe    2>/dev/null  # NCI probe tool
+pkill -9 -f nfclient     2>/dev/null  # NFC client
+pkill -9 -f emv_reader   2>/dev/null  # EMV reader
+pkill -9 -f nfc-nethunter 2>/dev/null # nethunter nfc wrapper
+
+sleep 1
+
+# ── Final verification ────────────────────────────────
+echo ""
+LINGERING=0
+for proc in pcsc_scan pcscd pn53x_bridge nfcbinder nci_probe nfclient emv_reader nfc-nethunter; do
+    if pkill -0 -f "$proc" 2>/dev/null; then
+        echo "  [!] WARNING: $proc is still running!"
+        LINGERING=1
+    fi
+done
+
+if [ "$LINGERING" = "0" ]; then
+    echo "  ✓ All NFC tools confirmed stopped."
 fi
 
 echo ""
